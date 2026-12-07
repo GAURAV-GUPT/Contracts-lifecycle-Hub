@@ -1,0 +1,33 @@
+# Local full stack:  docker compose up --build   ->  http://localhost:8080
+# Demo users:        docker compose exec api python -m app.seed --demo   (password: password123)
+services:
+  db:
+    image: postgres:16
+    environment: { POSTGRES_USER: clm, POSTGRES_PASSWORD: clm, POSTGRES_DB: clm }
+    ports: ["5432:5432"]
+    volumes: [pgdata:/var/lib/postgresql/data]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U clm"]
+      interval: 3s
+      retries: 20
+
+  api:
+    build: ./backend
+    environment:
+      CLM_DATABASE_URL: postgresql+psycopg://clm:clm@db:5432/clm
+      CLM_CREATE_TABLES_ON_STARTUP: "false"
+      CLM_LOCAL_STORAGE_PATH: /data/uploads
+    command: sh -c "alembic upgrade head && exec uvicorn app.main:create_app --factory --host 0.0.0.0 --port 8080"
+    ports: ["8000:8080"]
+    volumes: [uploads:/data/uploads]
+    depends_on: { db: { condition: service_healthy } }
+
+  web:
+    build: ./frontend
+    environment: { API_URL: "http://api:8080" }
+    ports: ["8080:8080"]
+    depends_on: [api]
+
+volumes:
+  pgdata:
+  uploads:

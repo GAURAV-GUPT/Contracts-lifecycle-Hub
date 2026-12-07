@@ -1,0 +1,92 @@
+# CI/CD pipeline: test -> build -> migrate -> deploy API -> deploy web.
+# Run manually (see deploy/setup-gcp.sh output) or attach to a Cloud Build trigger on your repo.
+substitutions:
+  _REGION: europe-west2
+  _REPO: clm
+  _SQL_CONN: ""        # PROJECT:REGION:INSTANCE
+  _BUCKET: ""          # document bucket name
+  _API_SA: ""          # clm-api@PROJECT.iam.gserviceaccount.com
+  _WEB_SA: ""          # clm-web@PROJECT.iam.gserviceaccount.com
+
+options:
+  logging: CLOUD_LOGGING_ONLY
+
+steps:
+  # 1. Backend tests gate everything else (TDD: red build = no deploy).
+  - id: backend-tests
+    name: python:3.12-slim
+    dir: backend
+    entrypoint: bash
+    args: ["-c", "pip install -q -r requirements-dev.txt && python -m pytest"]
+
+  # 2. Build images (the web image runs the frontend test suite during its build).
+  - id: build-api
+    name: gcr.io/cloud-builders/docker
+    args: ["build", "-t", "${_REGION}-docker.pkg.dev/$PROJECT_ID/${_REPO}/clm-api:$BUILD_ID", "backend"]
+    waitFor: [backend-tests]
+  - id: build-web
+    name: gcr.io/cloud-builders/docker
+    args: ["build", "-t", "${_REGION}-docker.pkg.dev/$PROJECT_ID/${_REPO}/clm-web:$BUILD_ID", "frontend"]
+    waitFor: [backend-tests]
+  - id: push-api
+    name: gcr.io/cloud-builders/docker
+    args: ["push", "${_REGION}-docker.pkg.dev/$PROJECT_ID/${_REPO}/clm-api:$BUILD_ID"]
+    waitFor: [build-api]
+  - id: push-web
+    name: gcr.io/cloud-builders/docker
+    args: ["push", "${_REGION}-docker.pkg.dev/$PROJECT_ID/${_REPO}/clm-web:$BUILD_ID"]
+    waitFor: [build-web]
+
+  # 3. Apply database migrations as a Cloud Run Job before the new API version takes traffic.
+  - id: migrate
+    name: gcr.io/google.com/cloudsdktool/cloud-sdk:slim
+    entrypoint: gcloud
+    args:
+      - run
+      - jobs
+      - deploy
+      - clm-migrate
+      - --region=${_REGION}
+      - --image=${_REGION}-docker.pkg.dev/$PROJECT_ID/${_REPO}/clm-api:$BUILD_ID
+      - --service-account=${_API_SA}
+      - --set-cloudsql-instances=${_SQL_CONN}
+      - --set-secrets=CLM_DATABASE_URL=clm-database-url:latest
+      - --command=alembic
+      - --args=upgrade,head
+      - --execute-now
+      - --wait
+    waitFor: [push-api]
+
+  # 4. API service
+  - id: deploy-api
+    name: gcr.io/google.com/cloudsdktool/cloud-sdk:slim
+    entrypoint: gcloud
+    args:
+      - run
+      - deploy
+      - clm-api
+      - --region=${_REGION}
+      - --image=${_REGION}-docker.pkg.dev/$PROJECT_ID/${_REPO}/clm-api:$BUILD_ID
+      - --service-account=${_API_SA}
+      - --add-cloudsql-instances=${_SQL_CONN}
+      - --set-env-vars=CLM_ENV=prod,CLM_STORAGE_BACKEND=gcs,CLM_GCS_BUCKET=${_BUCKET},CLM_CREATE_TABLES_ON_STARTUP=false
+      - --set-secrets=CLM_DATABASE_URL=clm-database-url:latest,CLM_JWT_SECRET=clm-jwt-secret:latest,CLM_ESIGN_WEBHOOK_SECRET=clm-esign-webhook-secret:latest,CLM_JOB_TOKEN=clm-job-token:latest
+      - --allow-unauthenticated
+      - --memory=512Mi
+      - --min-instances=0
+      - --max-instances=5
+    waitFor: [migrate]
+
+  # 5. Web (nginx) service, proxying /api to the API service URL.
+  - id: deploy-web
+    name: gcr.io/google.com/cloudsdktool/cloud-sdk:slim
+    entrypoint: bash
+    args:
+      - -c
+      - |
+        API_URL=$$(gcloud run services describe clm-api --region=${_REGION} --format='value(status.url)')
+        gcloud run deploy clm-web --region=${_REGION} \
+          --image=${_REGION}-docker.pkg.dev/$PROJECT_ID/${_REPO}/clm-web:$BUILD_ID \
+          --service-account=${_WEB_SA} --set-env-vars=API_URL=$${API_URL} \
+          --allow-unauthenticated --memory=256Mi --min-instances=0 --max-instances=3
+    waitFor: [deploy-api, push-web]
