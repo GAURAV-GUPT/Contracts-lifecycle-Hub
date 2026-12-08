@@ -14,6 +14,7 @@ logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name
 
 
 def create_app(settings: Settings | None = None) -> FastAPI:
+    app = create_app()
     settings = settings or Settings()
     app = FastAPI(title="Contract Lifecycle Management API", version="0.1.0")
 
