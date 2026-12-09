@@ -1,7 +1,7 @@
 """Create the first admin user (and optional demo users).
 
     python -m app.seed --admin-email admin@company.com --admin-password '...'
-    python -m app.seed --demo        # adds requester/legal/finance/executive @example.com, password 'password123'
+    python -m app.seed --demo        # adds requester/legal/finance/executive/admin @example.com, password 'password123'
 """
 import argparse
 import os
@@ -19,6 +19,22 @@ def upsert_user(session, email: str, name: str, role: Role, password: str) -> bo
         return False
     session.add(User(email=email.lower(), full_name=name, role=role, hashed_password=hash_password(password)))
     return True
+
+
+DEMO_PASSWORD = "password123"
+
+
+def ensure_demo_users(session_factory) -> None:
+    """Idempotently create one demo user per role. Safe if two cold starts race."""
+    from sqlalchemy.exc import IntegrityError
+
+    with session_factory() as session:
+        for role in Role:
+            upsert_user(session, f"{role.value}@example.com", f"Demo {role.value.title()}", role, DEMO_PASSWORD)
+        try:
+            session.commit()
+        except IntegrityError:
+            session.rollback()
 
 
 def main() -> None:
@@ -40,7 +56,7 @@ def main() -> None:
         if args.demo:
             for role in Role:
                 created = upsert_user(session, f"{role.value}@example.com", f"Demo {role.value.title()}", role,
-                                      "password123")
+                                      DEMO_PASSWORD)
                 print(f"{role.value}@example.com: {'created' if created else 'already exists'}")
         session.commit()
 

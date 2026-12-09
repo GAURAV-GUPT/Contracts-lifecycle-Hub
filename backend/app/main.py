@@ -9,6 +9,7 @@ from .config import Settings
 from .db import Base, make_engine, make_session_factory
 from .errors import DomainError
 from .routers import auth, contracts, workflow
+from .seed import ensure_demo_users
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
 
@@ -17,14 +18,17 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     settings = settings or Settings()
     app = FastAPI(title="Contract Lifecycle Management API", version="0.1.0")
 
-    engine = make_engine(settings.database_url)
+    engine = make_engine(settings.database_url, serverless=settings.serverless)
     if settings.create_tables_on_startup:
         Base.metadata.create_all(engine)
+    session_factory = make_session_factory(engine)
+    if settings.seed_demo_users:
+        ensure_demo_users(session_factory)
 
     app.state.settings = settings
     app.state.engine = engine
-    app.state.SessionLocal = make_session_factory(engine)
-    app.state.storage = make_storage(settings)
+    app.state.SessionLocal = session_factory
+    app.state.storage = make_storage(settings, session_factory)
     app.state.esign = make_esign(settings)
     app.state.notifier = Notifier()
 

@@ -77,10 +77,19 @@ def summary(db: Session = Depends(get_db), user: User = Depends(get_current_user
     )
 
 
-# --- Scheduled jobs (Cloud Scheduler) -------------------------------------------------
-@router.post("/jobs/daily", response_model=JobResult, tags=["jobs"])
-def daily_job(request: Request, x_job_token: str | None = Header(default=None), db: Session = Depends(get_db)):
+# --- Scheduled jobs (Cloud Scheduler / Vercel Cron) ------------------------------------
+def _check_job_token(request: Request, x_job_token: str | None, authorization: str | None) -> None:
     expected = request.app.state.settings.job_token
-    if not x_job_token or not hmac.compare_digest(x_job_token, expected):
+    supplied = x_job_token
+    if not supplied and authorization and authorization.lower().startswith("bearer "):
+        supplied = authorization[7:]  # Vercel Cron sends "Authorization: Bearer $CRON_SECRET"
+    if not supplied or not hmac.compare_digest(supplied, expected):
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Invalid job token")
+
+
+@router.post("/jobs/daily", response_model=JobResult, tags=["jobs"])
+@router.get("/jobs/daily", response_model=JobResult, tags=["jobs"], include_in_schema=False)
+def daily_job(request: Request, x_job_token: str | None = Header(default=None),
+              authorization: str | None = Header(default=None), db: Session = Depends(get_db)):
+    _check_job_token(request, x_job_token, authorization)
     return workflow.run_daily_job(db, request.app.state.notifier)

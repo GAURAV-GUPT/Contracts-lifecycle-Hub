@@ -146,6 +146,25 @@ For continuous delivery, connect your repo and create a Cloud Build trigger on `
 
 **How it runs in production:** the API runs as `clm-api` (Cloud SQL client, object admin on the document bucket only, plus read access to its own secrets). Secrets come from Secret Manager; `CLM_ENV=prod` refuses to start with default or short secrets. The bucket is private, versioned and has public access prevention. Migrations run as a Cloud Run Job before each API rollout.
 
+## Deploy on Vercel (demo hosting)
+
+Vercel hosts the app as **two projects from this one repository**, with a free Neon Postgres database:
+
+| Vercel project | Root Directory | What it runs |
+|---|---|---|
+| frontend (e.g. `contracts-lifecycle-hub`) | `frontend` | React site; `frontend/vercel.json` forwards `/api/*` to the backend |
+| backend (e.g. `clm-api`) | `backend` | FastAPI as a Vercel Function (`backend/index.py`, set in `pyproject.toml`) |
+
+Backend project environment variables:
+
+| Variable | Value |
+|---|---|
+| `DATABASE_URL` | Added automatically when you connect a Neon database (Storage tab) |
+| `CLM_JWT_SECRET`, `CLM_ESIGN_WEBHOOK_SECRET`, `CRON_SECRET` | Each a different random string of 32+ characters (the app refuses to start without them) |
+| `CLM_SEED_DEMO_USERS` | `true` to create the demo users (`requester\|legal\|finance\|executive\|admin@example.com`, password `password123`). Remove it for real use. |
+
+On Vercel the app creates its tables on start-up, stores uploaded documents in the database (Vercel has no persistent disk; uploads are capped at 4.5 MB), and Vercel Cron calls the daily renewal job (`backend/vercel.json`). For production use the GCP deployment above.
+
 ## Before going live (production hardening)
 
 - **SSO**: replace password login with Google Identity Platform, or with Azure AD/Okta via OIDC. Keep `get_current_user` as the single integration point.
