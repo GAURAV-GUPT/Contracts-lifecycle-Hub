@@ -53,8 +53,41 @@ class GCSStorage:
         return self.bucket.blob(key).download_as_bytes()
 
 
-def make_storage(settings: Settings) -> Storage:
-    if settings.storage_backend == "gcs":
+class DatabaseStorage:
+    """Stores documents in the stored_files table. Suits serverless hosts with no persistent disk.
+
+    Keep uploads modest (Vercel caps request bodies at 4.5 MB); use GCS for large volumes.
+    """
+
+    def __init__(self, session_factory):
+        self.session_factory = session_factory
+
+    def save(self, key: str, data: bytes, content_type: str) -> None:
+        from .models import StoredFile
+
+        with self.session_factory() as session:
+            session.merge(StoredFile(key=key, content_type=content_type, data=data))
+            session.commit()
+
+    def read(self, key: str) -> bytes:
+        from .models import StoredFile
+
+        with self.session_factory() as session:
+            row = session.get(StoredFile, key)
+            if row is None:
+                raise FileNotFoundError(key)
+            return row.data
+
+
+def make_storage(settings: Settings, session_factory=None) -> Storage:
+    backend = settings.storage_backend
+    if backend == "local" and settings.serverless:
+        backend = "db"  # a serverless function's disk is temporary
+    if backend == "db":
+        if session_factory is None:
+            raise RuntimeError("The db storage backend needs a database session factory")
+        return DatabaseStorage(session_factory)
+    if backend == "gcs":
         if not settings.gcs_bucket:
             raise RuntimeError("CLM_GCS_BUCKET must be set when CLM_STORAGE_BACKEND=gcs")
         return GCSStorage(settings.gcs_bucket)

@@ -1,0 +1,21 @@
+# Used by Vercel (dependencies + entrypoint). Docker / Cloud Run use requirements.txt;
+# tests/test_serverless.py keeps the two dependency lists identical.
+[project]
+name = "clm-api"
+version = "0.1.0"
+requires-python = ">=3.12"
+dependencies = [
+    "fastapi==0.165.2",
+    "uvicorn[standard]==0.54.0",
+    "SQLAlchemy==2.1.10",
+    "psycopg[binary]==3.3.9",
+    "pydantic==2.13.5",
+    "pydantic-settings==2.16.4",
+    "PyJWT==2.15.0",
+    "python-multipart==0.0.32",
+    "alembic==1.20.1",
+    "google-cloud-storage>=2.18",
+]
+
+[tool.vercel]
+entrypoint = "index:app"
